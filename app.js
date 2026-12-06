@@ -103,7 +103,17 @@ const filter = { type: 'all', person: 'all', bought: false, q: '' };
 let objUrls = [];
 function thumbUrl(blob) { const u = URL.createObjectURL(blob); objUrls.push(u); return u; }
 
-async function refresh() { items = await dbAll('items'); render(); }
+// Older items stored a single `url` / `image`; now each gift holds lists of both.
+function normalize(it) {
+  const n = { ...it };
+  n.links = Array.isArray(it.links) ? it.links.filter(Boolean) : (it.url ? [it.url] : []);
+  n.images = Array.isArray(it.images) ? it.images.filter(Boolean) : (it.image ? [it.image] : []);
+  delete n.url; delete n.image;
+  return n;
+}
+const isPlaceholderTitle = (t) => !t || /^(screenshot|picture|untitled item)\b/i.test(t);
+
+async function refresh() { items = (await dbAll('items')).map(normalize); render(); }
 
 function renderChips() {
   const types = [['all', 'All'], ['holiday', '🎄 Holiday'], ['birthday', '🎂 Birthday'], ['asked', '🛒 Just asked']];
@@ -116,6 +126,11 @@ function renderChips() {
   $('#btnBought').style.color = filter.bought ? '#08130d' : '';
 }
 
+function linkMeta(it) {
+  if (!it.links.length) return '';
+  return esc(hostOf(it.links[0])) + (it.links.length > 1 ? ` +${it.links.length - 1}` : '');
+}
+
 function render() {
   renderChips();
   objUrls.forEach((u) => URL.revokeObjectURL(u)); objUrls = [];
@@ -124,12 +139,12 @@ function render() {
     (filter.type === 'all' || it.occType === filter.type) &&
     (filter.person === 'all' || it.person === filter.person) &&
     (filter.bought || it.status !== 'bought') &&
-    (!q || [it.title, it.notes, it.url, it.person, occLabel(it)].join(' ').toLowerCase().includes(q)));
+    (!q || [it.title, it.notes, it.links.join(' '), it.person, occLabel(it)].join(' ').toLowerCase().includes(q)));
 
   if (!shown.length) {
     $('#list').innerHTML = items.length
       ? `<div class="empty"><b>Nothing here</b>Try a different filter${filter.bought ? '' : ', or tap ✓ to show bought items'}.</div>`
-      : `<div class="empty"><b>No gifts yet</b>In Messages or Gmail, long-press a link or picture → <b style="display:inline">Share</b> → <b style="display:inline">Gift List</b>.<br><br>Or tap ＋ Add.</div>`;
+      : `<div class="empty"><b>No gifts yet</b>Open a link or picture in Messages or Gmail → <b style="display:inline">Share</b> → <b style="display:inline">Gift List</b>.<br><br>Or tap ＋ Add.</div>`;
     return;
   }
   const groups = new Map();
@@ -145,10 +160,10 @@ function render() {
     return `<section class="group"><h2><span class="dot" style="background:var(--${g.type})"></span>${esc(label)} · ${left} to buy</h2>
       ${g.items.map((it) => `
         <div class="card ${it.status === 'bought' ? 'bought' : ''}" data-id="${it.id}">
-          <div class="thumb" style="${it.image ? `background-image:url(${thumbUrl(it.image)})` : ''}">${it.image ? '' : TYPE_ICON[it.occType] || '🎁'}</div>
+          <div class="thumb" style="${it.images[0] ? `background-image:url(${thumbUrl(it.images[0])})` : ''}">${it.images[0] ? (it.images.length > 1 ? `<span class="badge">${it.images.length}</span>` : '') : TYPE_ICON[it.occType] || '🎁'}</div>
           <div class="body">
             <div class="ttl">${esc(it.title)}</div>
-            <div class="meta">${[it.person && 'For ' + esc(it.person), it.price && esc(it.price), it.url && esc(hostOf(it.url))].filter(Boolean).join(' · ')}</div>
+            <div class="meta">${[it.person && 'For ' + esc(it.person), it.price && esc(it.price), linkMeta(it)].filter(Boolean).join(' · ')}</div>
             ${it.notes ? `<div class="meta">“${esc(it.notes)}”</div>` : ''}
           </div>
           <button class="check ${it.status === 'bought' ? 'on' : ''}" data-act="toggle" aria-label="Mark bought">✓</button>
@@ -204,26 +219,23 @@ function rememberOccasion(o) { try { localStorage.setItem('gl-last', JSON.string
 /* ---------- add / edit item ---------- */
 function openItem(it) {
   const isNew = !it;
-  const o = it || { ...defaultOccasion(), title: '', url: '', price: '', notes: '', status: 'todo', image: null };
-  let image = o.image || null;
+  const o = it || { ...defaultOccasion(), title: '', links: [], images: [], price: '', notes: '', status: 'todo' };
+  const images = [...o.images];
+  const links = [...o.links];
   const form = $('#itemForm');
   form.innerHTML = `
     <h3>${isNew ? 'Add a gift' : 'Edit gift'}</h3>
-    <div class="imgpick">
-      <div class="thumb" id="imgPrev">🎁</div>
-      <div style="flex:1">
-        <button type="button" class="btn" id="pickImg">📷 ${image ? 'Change' : 'Add'} picture</button>
-        ${image ? '<button type="button" class="btn danger" id="rmImg">Remove</button>' : ''}
-        <input type="file" accept="image/*" id="imgFile" hidden>
-      </div>
-    </div>
-    <label class="f">Link</label>
+    <label class="f" style="margin-top:0">Pictures</label>
+    <div class="strip" id="imgStrip"></div>
+    <input type="file" accept="image/*" id="imgFile" multiple hidden>
+    <label class="f">Links</label>
+    <div id="linkList"></div>
     <div class="row" style="gap:6px">
-      <input class="in" name="url" type="url" inputmode="url" placeholder="https://…" value="${esc(o.url)}" style="flex:4">
+      <input class="in" name="newLink" type="url" inputmode="url" placeholder="Add a link (https://…)" style="flex:4">
       <button type="button" class="btn" id="pasteBtn" style="flex:1">Paste</button>
     </div>
     <label class="f">What is it?</label>
-    <input class="in" name="title" required placeholder="e.g. Blue Stanley cup 40oz" value="${esc(o.title)}">
+    <input class="in" name="title" placeholder="e.g. Black suede ankle boots, size 8" value="${esc(o.title)}">
     <div class="row">
       <div><label class="f">Price</label><input class="in" name="price" inputmode="decimal" placeholder="$" value="${esc(o.price)}"></div>
     </div>
@@ -232,49 +244,70 @@ function openItem(it) {
     <textarea class="in" name="notes">${esc(o.notes)}</textarea>
     ${isNew ? '' : `<label class="toggle"><input type="checkbox" name="bought" ${o.status === 'bought' ? 'checked' : ''}> Bought</label>`}
     <div class="actions">
-      ${!isNew && o.url ? '<button type="button" class="btn" id="openLink">Open link ↗</button>' : ''}
       ${isNew ? '' : '<button type="button" class="btn danger" id="delItem">Delete</button>'}
-      <button type="button" class="btn" value="cancel" id="cancelItem">Cancel</button>
+      <button type="button" class="btn" id="cancelItem">Cancel</button>
       <button type="submit" class="btn primary">Save</button>
     </div>`;
-  const setPrev = () => {
-    const p = $('#imgPrev', form);
-    if (image) { p.style.backgroundImage = `url(${thumbUrl(image)})`; p.textContent = ''; }
-    else { p.style.backgroundImage = ''; p.textContent = '🎁'; }
+
+  const drawImages = () => {
+    const strip = $('#imgStrip', form);
+    strip.innerHTML = images.map((b, i) =>
+      `<div class="tile" data-i="${i}" style="background-image:url(${thumbUrl(b)})"><button type="button" class="x" data-rm="${i}" aria-label="Remove picture">×</button></div>`).join('') +
+      `<button type="button" class="tile add" id="addImg">＋<span>Picture</span></button>`;
   };
-  setPrev();
+  const drawLinks = () => {
+    $('#linkList', form).innerHTML = links.map((u, i) => `
+      <div class="linkrow">
+        <a href="${esc(u)}" target="_blank" rel="noopener">🔗 ${esc(hostOf(u) || u)} <span>↗</span></a>
+        <button type="button" class="x" data-rml="${i}" aria-label="Remove link">×</button>
+      </div>`).join('');
+  };
+  const addLink = (raw) => {
+    const found = extractUrls(raw);
+    const list = found.length ? found : (raw.trim() ? [raw.trim()] : []);
+    for (const u of list) if (!links.includes(u)) links.push(u);
+    if (list.length && isPlaceholderTitle(form.elements.title.value)) form.elements.title.value = titleFromUrl(list[0]);
+    drawLinks();
+  };
+  drawImages(); drawLinks();
   wireOccasion(form);
-  $('#pickImg', form).onclick = () => $('#imgFile', form).click();
-  $('#imgFile', form).onchange = async (e) => { const f = e.target.files[0]; if (f) { image = await shrinkImage(f); setPrev(); } };
-  if ($('#rmImg', form)) $('#rmImg', form).onclick = () => { image = null; setPrev(); };
-  $('#pasteBtn', form).onclick = async () => {
-    try {
-      const txt = await navigator.clipboard.readText();
-      const u = extractUrls(txt)[0] || txt.trim();
-      form.url.value = u;
-      if (!form.elements.title.value && u) form.elements.title.value = titleFromUrl(u);
-    } catch { toast('Clipboard not available — long-press the box to paste'); }
+
+  $('#imgStrip', form).addEventListener('click', (e) => {
+    const rm = e.target.closest('[data-rm]');
+    if (rm) { images.splice(+rm.dataset.rm, 1); drawImages(); return; }
+    if (e.target.closest('#addImg')) $('#imgFile', form).click();
+  });
+  $('#imgFile', form).onchange = async (e) => {
+    for (const f of e.target.files) images.push(await shrinkImage(f));
+    e.target.value = ''; drawImages();
   };
-  form.url.addEventListener('change', () => { if (!form.elements.title.value && form.url.value) form.elements.title.value = titleFromUrl(form.url.value); });
+  $('#linkList', form).addEventListener('click', (e) => {
+    const rm = e.target.closest('[data-rml]');
+    if (rm) { links.splice(+rm.dataset.rml, 1); drawLinks(); }
+  });
+  form.newLink.addEventListener('change', () => { if (form.newLink.value.trim()) { addLink(form.newLink.value); form.newLink.value = ''; } });
+  $('#pasteBtn', form).onclick = async () => {
+    try { addLink(await navigator.clipboard.readText()); }
+    catch { toast('Clipboard not available — long-press the box to paste'); }
+  };
   $('#cancelItem', form).onclick = () => $('#dlgItem').close();
-  if ($('#openLink', form)) $('#openLink', form).onclick = () => window.open(o.url, '_blank');
   if ($('#delItem', form)) $('#delItem', form).onclick = async () => {
     if (!confirm('Delete this gift?')) return;
     await dbDel('items', o.id); $('#dlgItem').close(); refresh(); toast('Deleted');
   };
   form.onsubmit = async (e) => {
     e.preventDefault();
+    if (form.newLink.value.trim()) addLink(form.newLink.value);
     const occ = readOccasion(form);
     rememberOccasion(occ);
     const rec = {
       ...o, ...occ,
       id: o.id || uid(),
-      title: form.elements.title.value.trim() || titleFromUrl(form.url.value),
-      url: form.url.value.trim(),
+      title: form.elements.title.value.trim() || (links[0] ? titleFromUrl(links[0]) : 'Untitled item'),
+      links, images,
       price: form.price.value.trim(),
       notes: form.notes.value.trim(),
-      status: form.elements.bought?.checked ? 'bought' : (o.status || 'todo'),
-      image,
+      status: form.elements.bought?.checked ? 'bought' : 'todo',
       created: o.created || Date.now(),
       updated: Date.now(),
     };
@@ -291,8 +324,7 @@ async function checkInbox() {
   const cands = [];
   let note = '';
   for (const en of entries) {
-    const all = `${en.url} ${en.text} ${en.title}`;
-    const urls = extractUrls(all);
+    const urls = extractUrls(`${en.url} ${en.text} ${en.title}`);
     const leftover = String(en.text || '').replace(URL_RE, '').trim();
     if (leftover && leftover.length < 300) note = note ? note + ' / ' + leftover : leftover;
     const imgs = en.images || [];
@@ -311,9 +343,11 @@ async function checkInbox() {
 
 function openShare(cands, note) {
   const o = defaultOccasion();
+  const existing = items.filter((i) => i.status !== 'bought').sort((a, b) => (b.updated || b.created) - (a.updated || a.created)).slice(0, 25);
+  let mode = 'new';
   const form = $('#shareForm');
   form.innerHTML = `
-    <h3>Add ${cands.length} gift${cands.length > 1 ? 's' : ''}</h3>
+    <h3>Got ${cands.length} thing${cands.length > 1 ? 's' : ''}</h3>
     ${cands.map((c, i) => `
       <div class="cand">
         <input type="checkbox" name="pick" value="${i}" checked>
@@ -323,7 +357,27 @@ function openShare(cands, note) {
           <div class="small">${esc(c.url ? hostOf(c.url) : 'Picture')}</div>
         </div>
       </div>`).join('')}
-    ${occasionHTML(o)}
+    ${existing.length ? `
+    <div class="seg" data-mode style="margin-top:6px">
+      <button type="button" data-v="new" class="on">＋ New gift${cands.length > 1 ? 's' : ''}</button>
+      <button type="button" data-v="existing">📎 Add to existing</button>
+    </div>` : ''}
+    <div data-newfields>
+      ${cands.length > 1 ? `<label class="toggle"><input type="checkbox" name="combine"> Combine into one gift</label>` : ''}
+      ${occasionHTML(o)}
+    </div>
+    <div data-existing style="display:none">
+      <label class="f">Add to which gift?</label>
+      ${existing.map((it, i) => `
+        <label class="cand pickex">
+          <input type="radio" name="target" value="${it.id}" ${i === 0 ? 'checked' : ''}>
+          <div class="thumb" data-ex="${it.id}">${it.images[0] ? '' : TYPE_ICON[it.occType] || '🎁'}</div>
+          <div style="flex:1;min-width:0">
+            <div class="ttl" style="font-size:15px">${esc(it.title)}</div>
+            <div class="small">${esc(occLabel(it))}${it.person ? ' · ' + esc(it.person) : ''}</div>
+          </div>
+        </label>`).join('')}
+    </div>
     <label class="f">Notes</label>
     <textarea class="in" name="notes" placeholder="Size, color, anything she said…">${esc(note)}</textarea>
     <div class="actions">
@@ -331,21 +385,53 @@ function openShare(cands, note) {
       <button type="submit" class="btn primary">Save</button>
     </div>`;
   cands.forEach((c, i) => { if (c.image) $(`[data-thumb="${i}"]`, form).style.backgroundImage = `url(${thumbUrl(c.image)})`; });
+  existing.forEach((it) => { if (it.images[0]) $(`[data-ex="${it.id}"]`, form).style.backgroundImage = `url(${thumbUrl(it.images[0])})`; });
   wireOccasion(form);
+  if ($('[data-mode]', form)) $('[data-mode]', form).addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    mode = b.dataset.v;
+    $$('[data-mode] button', form).forEach((x) => x.classList.toggle('on', x === b));
+    $('[data-newfields]', form).style.display = mode === 'new' ? '' : 'none';
+    $('[data-existing]', form).style.display = mode === 'existing' ? '' : 'none';
+  });
   $('#shareCancel', form).onclick = async () => { await dbClear('inbox'); $('#dlgShare').close(); };
+
   form.onsubmit = async (e) => {
     e.preventDefault();
+    const picks = $$('input[name=pick]:checked', form).map((x) => +x.value);
+    if (!picks.length) { toast('Nothing selected'); return; }
+    const chosen = picks.map((i) => ({ ...cands[i], title: form[`t${i}`].value.trim() || cands[i].title }));
+    const newNote = form.notes.value.trim();
+    const shrinkAll = async (list) => { const out = []; for (const c of list) if (c.image) out.push(await shrinkImage(c.image)); return out; };
+    const bestTitle = (list) => (list.find((c) => c.url && !isPlaceholderTitle(c.title)) || list.find((c) => !isPlaceholderTitle(c.title)) || list[0]).title;
+
+    if (mode === 'existing') {
+      const id = (form.querySelector('input[name=target]:checked') || {}).value;
+      const target = items.find((x) => x.id === id);
+      if (!target) { toast('Pick a gift to add to'); return; }
+      const rec = normalize(target);
+      for (const c of chosen) if (c.url && !rec.links.includes(c.url)) rec.links.push(c.url);
+      rec.images.push(...await shrinkAll(chosen));
+      if (isPlaceholderTitle(rec.title)) rec.title = bestTitle(chosen);
+      if (newNote && !(rec.notes || '').includes(newNote)) rec.notes = rec.notes ? `${rec.notes} / ${newNote}` : newNote;
+      rec.updated = Date.now();
+      await dbPut('items', rec);
+      await dbClear('inbox');
+      $('#dlgShare').close(); refresh(); toast(`Added to “${rec.title.slice(0, 30)}”`);
+      return;
+    }
+
     const occ = readOccasion(form);
     rememberOccasion(occ);
-    const picks = $$('input[name=pick]:checked', form).map((x) => +x.value);
+    const groupsToSave = form.elements.combine?.checked ? [chosen] : chosen.map((c) => [c]);
     let n = 0;
-    for (const i of picks) {
-      const c = cands[i];
+    for (const grp of groupsToSave) {
       await dbPut('items', {
         id: uid(), ...occ,
-        title: form[`t${i}`].value.trim() || c.title,
-        url: c.url, price: '', notes: form.notes.value.trim(), status: 'todo',
-        image: c.image ? await shrinkImage(c.image) : null,
+        title: bestTitle(grp),
+        links: grp.map((c) => c.url).filter(Boolean),
+        images: await shrinkAll(grp),
+        price: '', notes: newNote, status: 'todo',
         created: Date.now() + n++, updated: Date.now(),
       });
     }
@@ -383,8 +469,8 @@ function openSettings() {
   $('#exp', form).onclick = async () => {
     const all = await dbAll('items');
     const out = [];
-    for (const it of all) out.push({ ...it, image: it.image ? await blobToDataUrl(it.image) : null });
-    const blob = new Blob([JSON.stringify({ v: 1, settings, items: out })], { type: 'application/json' });
+    for (const raw of all) { const it = normalize(raw); const imgs = []; for (const b of it.images) imgs.push(await blobToDataUrl(b)); out.push({ ...it, images: imgs }); }
+    const blob = new Blob([JSON.stringify({ v: 2, settings, items: out })], { type: 'application/json' });
     const name = `gift-list-backup-${new Date().toISOString().slice(0, 10)}.json`;
     const file = new File([blob], name, { type: 'application/json' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -397,7 +483,7 @@ function openSettings() {
     const f = e.target.files[0]; if (!f) return;
     try {
       const data = JSON.parse(await f.text());
-      for (const it of data.items || []) await dbPut('items', { ...it, image: it.image ? await dataUrlToBlob(it.image) : null });
+      for (const raw of data.items || []) { const it = normalize(raw); const imgs = []; for (const d of it.images) imgs.push(typeof d === 'string' ? await dataUrlToBlob(d) : d); await dbPut('items', { ...it, images: imgs }); }
       if (data.settings) { settings = Object.assign({}, DEFAULTS, data.settings); saveSettings(); }
       $('#dlgSettings').close(); refresh(); toast(`Imported ${(data.items || []).length} gifts`);
     } catch { toast('That file could not be read'); }

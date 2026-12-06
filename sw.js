@@ -1,5 +1,5 @@
 // Gift List service worker: offline cache + Android share-target receiver.
-const CACHE = 'giftlist-v1';
+const CACHE = 'giftlist-v2';
 const ASSETS = ['./', './index.html', './app.js', './manifest.webmanifest',
   './icon-192.png', './icon-512.png', './icon-maskable-512.png'];
 
